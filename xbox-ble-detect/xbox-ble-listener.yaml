@@ -1,0 +1,114 @@
+esphome:
+  name: xbox-ble-listener
+  name_add_mac_suffix: true
+  friendly_name: Xbox BLE Controller Listener
+  on_boot:
+    priority: -100
+    then:
+      - binary_sensor.template.publish: 
+          id: detected
+          state: false
+
+esp32:
+  board: esp32-c6-devkitc-1
+  framework:
+    type: esp-idf
+
+# Enable logging.
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+
+# Enable Thread networking.
+network:
+  enable_ipv6: true
+
+openthread:
+  tlv: !secret thread_tlv
+
+# Enable Home Assistant API.
+api:
+
+globals:
+  - id: last_seen
+    type: int
+    restore_value: false
+    initial_value: '0'
+
+# Define the controller's BLE MAC address.
+text:
+  - platform: template
+    name: "Controller BLE MAC Address"
+    id: mac_address
+    optimistic: true
+    restore_value: true
+    initial_value: ''
+    max_length: 17
+    mode: text
+
+# Define BLE scanner that updates the detected sensor if BLE is seen.
+esp32_ble_tracker:
+  scan_parameters:
+    active: true
+    interval: 210ms
+    window: 120ms
+  on_ble_advertise:
+      then:
+        - lambda: |-
+            if (x.address_str() != id(mac_address).state)
+              return;
+
+            auto flags_opt = x.get_ad_flag();
+
+            // If no flags were present in the advertisement, ignore it
+            if (!flags_opt.has_value()) {
+              return;
+            }
+
+            uint8_t flags = flags_opt.value();
+
+            // Only process normal advertisements, ignore pairing/discoverable
+            // 0x02 = LE General Discoverable Mode
+            if (flags & 0x02) {
+              // This is pairing/discoverable mode → ignore
+              return;
+            }
+
+            // ESP_LOGD("ble_adv", "Detected BLE advertisement from target device");
+            // ESP_LOGD("ble_adv", "  address: %s", x.address_str().c_str());
+            // ESP_LOGD("ble_adv", "  name: %s", x.get_name().c_str());
+            // ESP_LOGD("ble_adv", "  Advertised service UUIDs:");
+            // for (auto uuid : x.get_service_uuids()) {
+            //     ESP_LOGD("ble_adv", "    - %s", uuid.to_string().c_str());
+            // }
+            // ESP_LOGD("ble_adv", "  Advertised service data:");
+            // for (auto data : x.get_service_datas()) {
+            //     ESP_LOGD("ble_adv", "    - %s: (length %i)", data.uuid.to_string().c_str(), data.data.size());
+            // }
+            // ESP_LOGD("ble_adv", "  Advertised manufacturer data:");
+            // for (auto data : x.get_manufacturer_datas()) {
+            //     ESP_LOGD("ble_adv", "    - %s: (length %i)", data.uuid.to_string().c_str(), data.data.size());
+            // }
+
+            id(last_seen) = millis();
+
+            if (!id(detected).state) {
+              id(detected).publish_state(true);
+              ESP_LOGD("ble_adv", "BLE target present");
+            }
+
+# Define interval job that resets detected sensor if BLE advertisement is seen recently.
+interval:
+  - interval: 250ms
+    then:
+      - lambda: |-
+          // If advertisement not seen recently, mark as not present
+          if (id(detected).state && millis() - id(last_seen) > 1000) {
+            id(detected).publish_state(false);
+            ESP_LOGD("ble_adv", "BLE target not present");
+          }
+
+# Define binary is detected sensor.
+binary_sensor:
+  - platform: template
+    id: detected
+    name: "Detected"
